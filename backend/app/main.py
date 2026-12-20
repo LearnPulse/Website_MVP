@@ -1,22 +1,21 @@
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.core.config import settings
+from app.core.config import DEFAULT_JWT_SECRET, settings
 from app.api.auth_routes import router as auth_router
 from app.api.routes import router as api_router
-from app.services.chroma_service import close_chroma_store
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # ── startup ──────────────────────────────────────────────────────────
+    # Cloud Run sets K_SERVICE. With the default key, which is in this repo,
+    # anyone could sign a token and log in as any user.
+    if os.getenv("K_SERVICE") and settings.jwt_secret_key == DEFAULT_JWT_SECRET:
+        raise RuntimeError("Set JWT_SECRET_KEY before deploying")
     yield
-    # ── shutdown ─────────────────────────────────────────────────────────
-    # Release ChromaDB's SQLite connection and multiprocessing semaphores
-    # so the resource_tracker doesn't warn about leaked semaphore objects.
-    close_chroma_store()
 
 
 app = FastAPI(title="LearnPulse API", lifespan=lifespan)

@@ -1,11 +1,12 @@
 import asyncio
 import logging
-import uuid
-from pathlib import Path
+from pathlib import PurePath
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import Response
 from pydantic import BaseModel
+from pypdf.errors import PyPdfError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,10 +15,17 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.db.session import get_session
 from app.services.llm_service import groq_text
-from app.knowledge_graph import get_concept, get_all_concepts, get_ordered_concepts, get_user_subgraph, load_kg
+from app.knowledge_graph import (
+    get_all_concepts,
+    get_concept_with_context,
+    get_ordered_concepts,
+    load_user_graph,
+    save_document,
+)
 from app.models.user import User, UserConcept, UserGoal, UserPreferences
-from app.agent.orchestrator import run_orchestrator
-from app.rag.ingest import ingest_document
+from app.agent.learner import Learner
+from app.agent.orchestrator import GenerationFailed, generate_artifact
+from app.rag.ingest import process_document
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -31,7 +39,7 @@ async def get_graph(
     session: AsyncSession = Depends(get_session),
 ):
     """Return this user's knowledge graph with per-concept mastery scores for visualization."""
-    G = get_user_subgraph(load_kg(), str(current_user.id))
+    G = await load_user_graph(session, current_user.id)
 
     result = await session.execute(
         select(UserConcept).where(UserConcept.user_id == current_user.id)
@@ -59,28 +67,48 @@ async def get_graph(
 
 # ── Ingest ────────────────────────────────────────────────────────────────
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+UPLOAD_TYPES = (".pdf", ".txt", ".md")
+
+
 @router.post("/ingest")
 async def ingest(
     file: UploadFile = File(...),
-    user_id: str = Form(...),
+    session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    upload_dir = Path(settings.upload_dir)
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = upload_dir / file.filename
-    dest.write_bytes(await file.read())
+    name = PurePath(file.filename or "").name
+    if not name.lower().endswith(UPLOAD_TYPES):
+        raise HTTPException(status_code=415, detail="Upload a PDF, TXT or MD file")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Files can be up to 10 MB")
 
-    # ingest_document is CPU/IO-bound sync — run in thread pool to avoid blocking the event loop
-    result = await asyncio.to_thread(ingest_document, str(dest), str(current_user.id))
-    return result
+    user_id = current_user.id
+    try:
+        doc = await asyncio.to_thread(process_document, data, name)
+    except PyPdfError as exc:
+        raise HTTPException(status_code=422, detail="Couldn't read that PDF") from exc
+    if not doc["chunks"]:
+        raise HTTPException(status_code=422, detail="No text found. Scanned PDFs aren't supported yet")
+    if not doc["concepts"]:
+        raise HTTPException(status_code=502, detail="Couldn't extract concepts. Please try again")
+
+    await save_document(session, user_id=user_id, doc_name=name, **doc)
+    return {
+        "status": "ok",
+        "source_id": doc["source_id"],
+        "chunks": len(doc["chunks"]),
+        "concept_count": len(doc["concepts"]),
+    }
 
 
-# ── Ask (orchestrator) ────────────────────────────────────────────────────
+# ── Ask ───────────────────────────────────────────────────────────────────
 
 class AskRequest(BaseModel):
     concept_id: str
-    goal: str
-    artifact_type: str
+    goal: str = ""
+    artifact_type: Literal["cheatsheet", "flashcards", "quiz", "diagram", "audio"]
 
 
 @router.post("/ask")
@@ -89,17 +117,35 @@ async def ask(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    try:
-        result = await run_orchestrator(
-            user_id=str(current_user.id),
-            concept_id=payload.concept_id,
-            goal=payload.goal,
-            artifact_type=payload.artifact_type,
+    found = await get_concept_with_context(session, current_user.id, payload.concept_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Concept not found")
+    concept, context = found
+    prefs = await session.get(UserPreferences, current_user.id)
+    mastery = await session.scalar(
+        select(UserConcept.mastery_score).where(
+            UserConcept.user_id == current_user.id,
+            UserConcept.concept_id == payload.concept_id,
         )
-        return result
-    except Exception as exc:
-        logger.error("Orchestrator failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=str(exc))
+    )
+    learner = Learner(
+        goal=payload.goal,
+        session_length=prefs.session_length if prefs else "micro",
+        detail_level=prefs.detail_level if prefs else "concise",
+        mastery=mastery or 0,
+    )
+    try:
+        artifact = await asyncio.to_thread(
+            generate_artifact, concept, context, payload.artifact_type, learner
+        )
+    except GenerationFailed as exc:
+        logger.error("Generation failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Couldn't generate that. Please try again") from exc
+    return {
+        "artifact_type": payload.artifact_type,
+        "concept_id": payload.concept_id,
+        "payload": artifact,
+    }
 
 
 # ── Progress ──────────────────────────────────────────────────────────────
@@ -147,7 +193,7 @@ async def get_progress(
 
     # Build ordered concept list — scoped to this user only, then optionally
     # narrowed to a specific goal's source_ids.
-    G = get_user_subgraph(load_kg(), str(current_user.id))
+    G = await load_user_graph(session, current_user.id)
     ordered_ids = get_ordered_concepts(G)
     all_nodes = {c["id"]: c for c in get_all_concepts(G)}
 
@@ -262,7 +308,7 @@ async def list_goals(
     goals = result.scalars().all()
 
     # Use user-scoped graph so counts are accurate per-user
-    G = get_user_subgraph(load_kg(), str(current_user.id))
+    G = await load_user_graph(session, current_user.id)
     all_nodes = {c["id"]: c for c in get_all_concepts(G)}
     mastery_result = await session.execute(
         select(UserConcept).where(UserConcept.user_id == current_user.id)
@@ -414,7 +460,7 @@ async def get_stats(
 # ── Chat ──────────────────────────────────────────────────────────────────
 
 class ChatMessage(BaseModel):
-    role: str
+    role: Literal["user", "assistant"]
     content: str
 
 class ChatRequest(BaseModel):
@@ -443,7 +489,7 @@ async def chat(
     for msg in payload.history[-6:]:
         history.append({"role": msg.role, "content": msg.content})
 
-    reply = groq_text(payload.message, temperature=0.5, history=history)
+    reply = await asyncio.to_thread(groq_text, payload.message, 0.5, history)
     if not reply:
         reply = "Something went wrong. Please try again in a moment."
 

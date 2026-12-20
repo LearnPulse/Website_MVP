@@ -1,4 +1,5 @@
 import logging
+from app.agent.learner import Learner
 from app.services.llm_service import groq_json
 
 logger = logging.getLogger(__name__)
@@ -9,7 +10,9 @@ You are generating a quiz for a student learning about: {concept_name}
 Context from their documents:
 {context}
 
-Return ONLY valid JSON with 3–5 multiple-choice questions:
+{learner}
+
+Return ONLY valid JSON with {how_many} multiple-choice questions:
 {{
   "questions": [
     {{
@@ -26,9 +29,11 @@ Make the distractors plausible but clearly wrong to an informed student.
 """
 
 
-def generate_quiz(concept: dict, context: str) -> dict:
+def generate_quiz(concept: dict, context: str, learner: Learner = Learner()) -> dict:
     prompt = PROMPT.format(
         concept_name=concept.get("name", ""),
+        how_many=learner.how_many("quiz"),
+        learner=learner.instructions(),
         context=context[:3000],
     )
     data = groq_json(prompt, temperature=0.3)

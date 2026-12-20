@@ -4,40 +4,6 @@ An AI-powered adaptive learning app that turns your own documents into a persona
 
 ---
 
-## How it works
-
-```
-Upload doc
-    │
-    ▼
-RAG ingest pipeline
-  ├─ chunk + embed (Gemini text-embedding-004 → ChromaDB)
-  └─ concept extractor sub-agent (Gemini → structured JSON)
-          │
-          ▼
-    Knowledge Graph (NetworkX DiGraph, persisted as JSON)
-    nodes: concepts  |  edges: prerequisite / related / part_of / example_of
-          │
-          ▼
-    Learning path (topological sort of the graph)
-          │
-          ▼
-    User clicks an artifact button (cheatsheet / flashcards / quiz / diagram / audio)
-          │
-          ▼
-    LangGraph ReAct orchestrator
-      reason → query_concepts → fetch_chunks → get_user_state → generate → artifact
-          │
-          ▼
-    Structured artifact payload returned to the frontend
-          │
-          ▼
-    Mastery score updated (view +8 / flashcard +15 / quiz_pass +35 / quiz_fail +8)
-    Concepts unlock when mastery ≥ 50, marked done at ≥ 70
-```
-
----
-
 ## Tech stack
 
 | Layer | Technology |
@@ -45,10 +11,8 @@ RAG ingest pipeline
 | Frontend | Next.js 14 (App Router), TypeScript, Tailwind CSS |
 | Auth | NextAuth.js + Google OAuth → backend JWT |
 | Backend | FastAPI, Python 3.11, asyncpg, SQLAlchemy 2 async |
-| Agent framework | LangGraph (ReAct loop), LangChain Google GenAI |
-| LLM + Embeddings | Gemini 1.5 Flash + text-embedding-004 (free tier) |
-| Vector store | ChromaDB (embedded in backend container) |
-| Knowledge graph | NetworkX DiGraph, serialised to JSON |
+| LLM | Groq (`openai/gpt-oss-120b` by default) |
+| Knowledge graph | Postgres, walked with NetworkX |
 | Database | PostgreSQL (Neon serverless in production) |
 | Deployment | Vercel (frontend) + Google Cloud Run (backend) |
 
@@ -60,33 +24,14 @@ RAG ingest pipeline
 Website_MVP/
 ├── backend/
 │   ├── app/
-│   │   ├── agent/
-│   │   │   ├── orchestrator.py       # LangGraph ReAct graph
-│   │   │   ├── concept_extractor.py  # Gemini structured extraction
-│   │   │   ├── state.py              # OrchestratorState TypedDict
-│   │   │   └── artifacts/            # cheatsheet / flashcards / quiz / diagram / audio
-│   │   ├── api/
-│   │   │   ├── routes.py             # /ingest  /ask  /progress  /mastery/update
-│   │   │   ├── auth_routes.py        # POST /auth/google
-│   │   │   └── deps.py               # JWT bearer dependency
-│   │   ├── core/config.py            # Pydantic settings
-│   │   ├── db/
-│   │   │   ├── session.py            # async SQLAlchemy engine (SSL-aware for Neon)
-│   │   │   └── models.py             # Base + model imports for Alembic
-│   │   ├── knowledge_graph.py        # NetworkX load/save/query helpers
-│   │   ├── models/user.py            # User, UserGoal, UserConcept, UserPreferences
-│   │   ├── rag/ingest.py             # chunk → embed → ChromaDB → extract concepts
-│   │   ├── services/                 # chroma_service, embedding_service, auth_service
-│   │   └── tools/
-│   │       ├── retrieval.py          # @tool: query_concepts, fetch_chunks
-│   │       └── user_state.py         # @tool: get_user_state, update_mastery, add_concepts
-│   ├── alembic/versions/             # DB migrations (0001 → 0002 → 0003)
-│   ├── data/
-│   │   ├── chroma/                   # ChromaDB embeddings (gitignored)
-│   │   ├── kg/graph.json             # knowledge graph (empty seed committed)
-│   │   └── uploads/                  # temporary upload storage (gitignored)
-│   ├── Dockerfile
-│   └── requirements.txt
+│   │   ├── agent/            # concept extraction, artifact generation, output checks
+│   │   ├── api/              # routes and sign-in
+│   │   ├── models/           # database tables
+│   │   ├── rag/ingest.py     # read and chunk uploads
+│   │   └── knowledge_graph.py
+│   ├── alembic/versions/     # database migrations
+│   ├── evals/                # quality scores against the real model
+│   └── tests/
 ├── frontend/
 │   ├── app/
 │   │   ├── page.tsx                  # sign-in / JWT check
@@ -142,7 +87,7 @@ cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-# Edit .env — at minimum set GEMINI_API_KEY and GOOGLE_CLIENT_ID
+# Edit .env — at minimum set GROQ_API_KEY and GOOGLE_CLIENT_ID
 ```
 
 Run migrations:
@@ -179,35 +124,20 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ---
 
-## Agent architecture
+## How it works
 
-### RAG ingest (on upload)
+**On upload:** read the file, split it into 800-character chunks, and have the
+model extract concepts and how they relate. The app drops anything that doesn't
+cite a real chunk, breaks prerequisite loops, and saves the result to Postgres.
 
-1. **Read** — pypdf for PDFs, raw UTF-8 for text files
-2. **Chunk** — 800-char windows with 100-char overlap
-3. **Embed** — Gemini `text-embedding-004` → stored in ChromaDB with chunk metadata
-4. **Extract** — Gemini `gemini-1.5-flash` with `response_mime_type="application/json"` extracts 3–10 concepts + prerequisite/related relationships
-5. **Write to KG** — `add_concepts` tool writes nodes + directed edges to `graph.json`
+**On request:** fetch the chunks a concept cites, generate the artifact from
+them, and check it (`app/agent/checks.py`). A bad one is retried once, then
+refused rather than shown.
 
-### Orchestrator (on /ask)
-
-LangGraph ReAct loop:
-
-```
-reason_node  →  [tool_calls?]
-                    yes → ToolNode → collect_tool_results → reason_node
-                    no  → generate_node → artifact_node → END
-```
-
-Tools available to the LLM:
-
-| Tool | Does |
-|---|---|
-| `query_concepts(question)` | Keyword-searches KG → expands 1-hop neighborhood → returns nodes + chunk_ids |
-| `fetch_chunks(chunk_ids)` | Retrieves raw text from ChromaDB by ID |
-| `get_user_state(user_id)` | Reads mastery scores + preferences from Postgres |
-
-After retrieval, `generate_node` assembles context and calls Gemini with a mastery-aware tutor prompt. `artifact_node` dispatches the output to one of 5 formatters, each calling Gemini with `response_mime_type="application/json"` for reliable structured output.
+**Evals:** `python -m evals.run` scores groundedness and answer keys with an LLM
+judge, plus concept recall, validity, fit to the session length and resistance to
+hidden instructions. Each groundedness check includes a planted false statement,
+so the judge is tested too. See `backend/evals/run.py`.
 
 ### Mastery model
 
@@ -225,16 +155,7 @@ After retrieval, `generate_node` assembles context and calls Gemini with a maste
 
 ## Deployment
 
-See [DEPLOYMENT.md](DEPLOYMENT.md) for the full Vercel + Google Cloud Run + Neon setup guide.
-
-**Free tier summary:**
-
-| Service | Free allowance |
-|---|---|
-| Vercel | Unlimited hobby deployments |
-| Google Cloud Run | 2M requests/month + 360k vCPU-seconds |
-| Neon | 0.5 GB, never sleeps |
-| Gemini 1.5 Flash | 15 RPM / 1M tokens/day |
+See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ---
 
@@ -246,7 +167,7 @@ Key variables:
 
 | Variable | Where | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | backend | LLM + embeddings |
+| `GROQ_API_KEY` | backend | All generation |
 | `GOOGLE_CLIENT_ID` | backend + frontend | OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | frontend | OAuth (next-auth only) |
 | `DATABASE_URL` | backend | asyncpg connection string |

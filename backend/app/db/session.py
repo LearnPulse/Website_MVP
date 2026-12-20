@@ -1,4 +1,6 @@
 import logging
+
+from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession, AsyncEngine
 from fastapi import HTTPException
 
@@ -13,16 +15,18 @@ _engine: AsyncEngine | None = None
 _session_maker: async_sessionmaker[AsyncSession] | None = None
 
 
+def engine_args() -> tuple[str, dict]:
+    """URL and connect_args for asyncpg, which rejects the `sslmode` option
+    that Neon puts in its connection strings."""
+    url = make_url(settings.database_url)
+    ssl = settings.database_ssl or url.query.get("sslmode") in ("require", "verify-full")
+    url = url.difference_update_query(["sslmode", "channel_binding"])
+    return url.render_as_string(hide_password=False), {"ssl": True} if ssl else {}
+
+
 def _make_engine() -> AsyncEngine:
-    connect_args = {}
-    if settings.database_ssl:
-        # asyncpg expects ssl to be bool/SSLContext; "require" breaks startup.
-        connect_args["ssl"] = True
-    return create_async_engine(
-        settings.database_url,
-        pool_pre_ping=True,
-        connect_args=connect_args,
-    )
+    url, connect_args = engine_args()
+    return create_async_engine(url, pool_pre_ping=True, connect_args=connect_args)
 
 
 def get_engine() -> AsyncEngine:
@@ -34,13 +38,11 @@ def get_engine() -> AsyncEngine:
 
 
 async def get_session() -> AsyncSession:
-    global _session_maker
     try:
-        if _session_maker is None:
-            get_engine()
-        assert _session_maker is not None
-        async with _session_maker() as session:
-            yield session
+        get_engine()
     except Exception as exc:
-        logger.error("Database session init failed: %s", exc)
-        raise HTTPException(status_code=500, detail="Database is not configured correctly")
+        logger.error("Database engine setup failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Database is not configured correctly") from exc
+    assert _session_maker is not None
+    async with _session_maker() as session:
+        yield session

@@ -1,4 +1,7 @@
 import logging
+from html import escape
+
+from app.agent.learner import Learner
 from app.services.llm_service import groq_json
 
 logger = logging.getLogger(__name__)
@@ -8,6 +11,8 @@ You are generating a concept diagram for a student learning about: {concept_name
 
 Context:
 {context}
+
+{learner}
 
 Return ONLY valid JSON describing a simple directed graph suitable for SVG rendering:
 {{
@@ -53,12 +58,12 @@ def _build_svg(nodes: list[dict], edges: list[dict]) -> str:
         )
         elements.append(
             f'<text x="{x + node_w // 2}" y="{y + node_h // 2 + 5}" '
-            f'text-anchor="middle" font-size="12" fill="#111821">{node["label"]}</text>'
+            f'text-anchor="middle" font-size="12" fill="#111821">{escape(str(node["label"]))}</text>'
         )
 
     for edge in edges:
-        src = positions.get(edge["from"])
-        dst = positions.get(edge["to"])
+        src = positions.get(edge.get("from"))
+        dst = positions.get(edge.get("to"))
         if src and dst:
             elements.append(
                 f'<line x1="{src[0]}" y1="{src[1]}" x2="{dst[0]}" y2="{dst[1]}" '
@@ -68,15 +73,16 @@ def _build_svg(nodes: list[dict], edges: list[dict]) -> str:
     return SVG_TEMPLATE.format(elements="\n  ".join(elements))
 
 
-def generate_diagram(concept: dict, context: str) -> dict:
+def generate_diagram(concept: dict, context: str, learner: Learner = Learner()) -> dict:
     prompt = PROMPT.format(
         concept_name=concept.get("name", ""),
+        learner=learner.instructions(),
         context=context[:2000],
     )
     data = groq_json(prompt, temperature=0.2)
     logger.info("Diagram raw keys: %s", list(data.keys()) if data else "empty")
-    nodes = data.get("nodes", [])
-    edges = data.get("edges", [])
+    nodes = [n for n in data.get("nodes") or [] if isinstance(n, dict) and n.get("id") and n.get("label")]
+    edges = [e for e in data.get("edges") or [] if isinstance(e, dict)]
     if not nodes:
         logger.warning("Diagram: no nodes for concept %s — raw: %s", concept.get("name"), str(data)[:200])
         return {"type": "diagram", "svg": ""}
