@@ -44,3 +44,33 @@ Use the `record-decision` skill to add one. Div: rewrite each "Why" in your own 
 - **Why:** Vercel needs almost no setup for Next.js, and Cloud Run scales to zero when idle.
 - **Cost:** two dashboards, CORS to configure, and a slow first request after a quiet spell.
 - **Revisit if:** cold starts annoy real users.
+
+## 7. An agent for tutoring, pipelines for everything else
+- **Chose:** a LangGraph agent that decides what the student does next (chat, next concept,
+  which mode, what to do after a wrong answer), calling deterministic tools.
+- **Instead of:** an agent for every request, or no agent at all.
+- **Why:** an agent earns its place only where the next step depends on the student. Where
+  the steps are fixed, a pipeline is cheaper, faster and testable. Writes stay in code so one
+  bad model output can't corrupt a student's progress.
+- **Cost:** two patterns to maintain, and agent behavior needs its own evals.
+- **Revisit if:** tutoring needs to change data directly, with strong enough validation.
+
+## 8. asyncpg over a direct Neon connection, pooled in the app
+- **Chose:** SQLAlchemy with the asyncpg driver, connecting to Neon's direct (non-pooled)
+  endpoint. SQLAlchemy keeps a small pool of connections inside each backend instance.
+- **Instead of:** Neon's serverless driver, a sync driver like psycopg2, or Neon's pooled
+  (PgBouncer) endpoint.
+- **Why:**
+  - Neon's serverless driver is for JavaScript on edge and serverless functions, which can't
+    keep connections open. Our backend is a long-running Python container, so it can hold a
+    normal connection pool.
+  - FastAPI is async. asyncpg is async-native and fast, so a slow query doesn't block other
+    requests. psycopg2 would.
+  - Neon's pooler runs PgBouncer in transaction mode, where each query can land on a different
+    server connection. asyncpg caches prepared statements per connection, so that breaks with
+    "prepared statement does not exist" errors.
+  - We don't need the pooler yet: at most 2 Cloud Run instances, each with SQLAlchemy's default
+    pool (5, plus up to 10 extra), is far below what Neon's direct endpoint accepts.
+- **Cost:** connection count grows with instances. With many instances we'd run out of connections.
+- **Revisit if:** we allow many more Cloud Run instances. Then switch to the pooled endpoint and
+  turn off asyncpg's statement cache.

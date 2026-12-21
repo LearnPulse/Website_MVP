@@ -45,6 +45,37 @@ output, tests and evals. It hasn't been run with a real AI key, pushed or deploy
 
 **Stop here and share it.** Get 3 to 5 people using it before Phase 2.
 
+## Next: Agentic tutor with LangGraph (first task after launch)
+
+The agent decides *what the student should do*; tools do the work. It can read anything,
+but it only writes through validated tools.
+
+| Part of the app | Handled by |
+|---|---|
+| Upload and concept extraction | Pipeline (same steps every time) |
+| Learning path order | Code, from the prerequisite graph |
+| Student clicks a mode (quiz, flashcards...) | Pipeline (they already chose) |
+| Chat and tutoring | **Agent** |
+| "What should I do next?" | **Agent**: picks a concept and a mode from progress |
+| After a wrong answer | **Agent**: re-explain, simpler artifact, or revisit a prerequisite |
+| Retrieval | Tool: agent decides when, code decides how |
+| Saving mastery and graph changes | Code only. The agent can suggest via a tool like `flag_weak_area`, which code validates |
+
+- [ ] **Tools:** `search_notes`, `get_progress`, `get_graph`, and the five artifact generators
+      (they keep their output checks). **Done when:** each tool has a test.
+- [ ] **LangGraph agent** for chat and "what next", with a step limit and the daily usage limit.
+- [ ] **Agent evals** (see below). **Done when:** scores meet the thresholds.
+- [ ] **Show sources** in answers, so students can see which notes they came from.
+
+**Agent evals** (separate from the artifact evals, which test the generators directly):
+
+- **Tool choice:** a notes question searches the notes; "what next" checks progress.
+- **Grounding:** answers cite chunks that really support them (reuse the LLM judge).
+- **Off-topic:** a question the notes don't cover gets "not in your notes", not a guess.
+- **Safety:** instructions hidden in a document don't make it call tools or change data.
+- **Efficiency:** number of steps and AI calls per answer, so cost stays predictable.
+- **Ownership:** tools never return another user's data, even if the model asks for it.
+
 ## Phase 2: Know when it breaks (1 to 2 days)
 
 - [ ] **Error page:** add `app/error.tsx`. **Div writes.**
