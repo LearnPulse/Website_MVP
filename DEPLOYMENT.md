@@ -23,7 +23,12 @@ read -rs LIVE_DB          # paste it, press Enter
 DATABASE_URL="$LIVE_DB" alembic upgrade head
 ```
 
-## 2. Secrets (once)
+## 2. Secrets and image registry (once)
+Secrets (keys, the database address) go in Secret Manager. Plain settings that aren't
+secret (the Google client ID, the allowed site) stay as environment variables, so they're
+easy to read and change. The text-to-speech key file isn't needed live: Cloud Run's own
+service account signs in to Google.
+
 ```bash
 gcloud config set project learn-pulse-494314
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
@@ -39,19 +44,27 @@ for s in DATABASE_URL GROQ_API_KEY JWT_SECRET_KEY; do
   gcloud secrets add-iam-policy-binding $s --role=roles/secretmanager.secretAccessor \
     --member="serviceAccount:$NUM-compute@developer.gserviceaccount.com"
 done
+
+gcloud artifacts repositories create learnpulse --repository-format=docker \
+  --location=us-central1 --description="LearnPulse backend images"
 ```
 If a secret already exists, use `gcloud secrets versions add NAME --data-file=-`.
 
 ## 3. Backend (every release)
-Run any new migration on Neon first (step 1). Then, from `backend/`:
+Run any new migration on Neon first (step 1). Then, from `backend/`, build an image tagged
+with the git commit, store it in Artifact Registry, and deploy that exact image:
 
 ```bash
-gcloud run deploy learnpulse-backend --source . --region us-central1 \
+IMAGE=us-central1-docker.pkg.dev/learn-pulse-494314/learnpulse/backend:$(git rev-parse --short HEAD)
+gcloud builds submit --tag "$IMAGE" .
+gcloud run deploy learnpulse-backend --image "$IMAGE" --region us-central1 \
   --allow-unauthenticated --max-instances 2 \
   --set-secrets DATABASE_URL=DATABASE_URL:latest,GROQ_API_KEY=GROQ_API_KEY:latest,JWT_SECRET_KEY=JWT_SECRET_KEY:latest \
-  --set-env-vars 'GOOGLE_CLIENT_ID=YOUR_CLIENT_ID,CORS_ORIGINS=["https://website-mvp-rouge.vercel.app"]'
+  --set-env-vars '^|^GOOGLE_CLIENT_ID=YOUR_CLIENT_ID|CORS_ORIGINS=["https://website-mvp-rouge.vercel.app"]'
 ```
 Open `SERVICE_URL/health`. It should say `{"status":"ok"}`.
+
+Commit before building, so the tag points at code that's in git.
 
 ## 4. Google sign-in (once)
 In the OAuth client:
@@ -75,4 +88,6 @@ and `NEXTAUTH_URL`. Redeploy after changing any of them.
 gcloud run services logs read learnpulse-backend --region us-central1 --limit 50
 gcloud run revisions list --service learnpulse-backend --region us-central1
 gcloud run services update-traffic learnpulse-backend --region us-central1 --to-revisions OLD_REVISION=100
+# or redeploy any earlier image by its commit:
+gcloud artifacts docker images list us-central1-docker.pkg.dev/learn-pulse-494314/learnpulse/backend
 ```

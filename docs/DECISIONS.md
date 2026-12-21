@@ -95,3 +95,23 @@ who wants to master a concept in one sitting.
 the rules to the server: one credit per kind of practice per concept per day, capped at 100,
 and only for your own concepts. The next step is server-side grading, so the answer key never
 reaches the browser."
+
+## 10. Secrets in Secret Manager, images in Artifact Registry tagged by commit
+
+**Decision.** The database address, Groq key and JWT signing key live in Secret Manager, and
+Cloud Run reads them at start-up. Settings that aren't secret (Google client ID, allowed
+origin) stay as plain environment variables. The frontend's secrets stay in Vercel, which
+encrypts its environment variables. No service-account key file exists in production: Cloud
+Run's own identity calls text-to-speech. Each release builds one image, tagged with its git
+commit, stored in Artifact Registry, and deployed by that tag.
+
+**Why.** Keys never sit in git, in the image or in a chat; access is granted per secret to
+one service account and can be revoked or rotated without a code change. A commit-tagged image
+means "what's live" has one exact answer, and rolling back means redeploying an older tag.
+
+**Tradeoff.** More setup than `--source .`, and old images cost storage until a cleanup policy
+removes them. Two places hold secrets (Google Cloud and Vercel) instead of one.
+
+**Interview version.** "Secrets are in Secret Manager with per-secret access for the runtime
+service account, and there's no key file in production. Every image is tagged with its commit,
+so I always know exactly what's running and can roll back in one command."

@@ -15,3 +15,10 @@ alembic/versions/__pycache__/
 .mypy_cache/
 tests/
 evals/
+
+# Keys and local data never go into the image
+secrets/
+*.pem
+service-account*.json
+backend/
+data/

@@ -1,0 +1,16 @@
+# What `gcloud run deploy --source .` uploads. Keys and local files stay on the laptop.
+.gcloudignore
+.git
+.env
+.env.*
+!.env.example
+.venv/
+secrets/
+*.pem
+service-account*.json
+__pycache__/
+.pytest_cache/
+backend/
+data/
+tests/
+evals/
