@@ -82,8 +82,8 @@ nothing capped the total. Answering the same quiz twice made you "master" a conc
 
 **Decision.** The quiz reports once, at the end (pass mark 70%). The server checks the concept
 is yours, gives each kind of practice (view, flashcards, quiz) credit once per concept per UTC
-day, and caps mastery at 100. A passed quiz (50) unlocks the next concept; "done" (70) also
-needs another kind of practice. The once-a-day record reuses the `daily_usage` table, whose
+day, and caps mastery at 100. A passed quiz (55) unlocks the next concept; "done" (70) also
+needs flashcards too (55 + 15). The once-a-day record reuses the `daily_usage` table, whose
 single upsert means two requests sent together can't both earn points.
 
 **Tradeoff.** The browser still knows the answer key and says whether you passed, so someone

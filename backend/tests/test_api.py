@@ -91,8 +91,8 @@ def test_repeating_practice_does_not_farm_mastery(api) -> None:
                  json={"concept_id": first["id"], "source": source}).json()["delta"]
         for source in ("quiz_pass", "quiz_pass", "quiz_fail", "view", "view")
     ]
-    assert gains == [50, 0, 0, 8, 0]
-    assert concepts(api, ana)[0]["mastery_score"] == 58
+    assert gains == [55, 0, 0, 8, 0]
+    assert concepts(api, ana)[0]["mastery_score"] == 63
     taken = api.post("/mastery/update", headers=ben["headers"], json={"concept_id": first["id"], "source": "view"})
     assert taken.status_code == 404
 

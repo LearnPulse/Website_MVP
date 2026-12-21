@@ -264,9 +264,9 @@ async def get_progress(
 
 # Mastery is earned by kinds of practice, and each kind counts once per concept
 # per UTC day. Without that, retrying the same quiz would farm points. A passed
-# quiz alone unlocks what comes next (50 or more); "done" (70 or more) also needs
+# quiz (55) alone unlocks what comes next (50 or more); "done" (70 or more) also needs
 # another kind of practice. Points never go above 100.
-MASTERY_POINTS = {"view": 8, "flashcard": 15, "quiz_pass": 50, "quiz_fail": 10}
+MASTERY_POINTS = {"view": 8, "flashcard": 15, "quiz_pass": 55, "quiz_fail": 10}
 CREDIT_KIND = {"view": "view", "flashcard": "flashcard", "quiz_pass": "quiz", "quiz_fail": "quiz"}
 MAX_MASTERY = 100
 
