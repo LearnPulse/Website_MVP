@@ -136,7 +136,7 @@ export default function LandingPage() {
               </svg>
             }
             title="AI learning assistant"
-            desc="Ask questions, get explanations, and explore your materials through a conversational AI grounded in your own documents."
+            desc="Ask questions and get explanations from an AI that knows your learning goal and helps you plan what to study next."
           />
         </div>
       </section>

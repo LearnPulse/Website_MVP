@@ -17,7 +17,7 @@ export function useArtifact(userId: string | null, goal: string) {
     if (!userId) return null;
 
     const res = await apiClient.ask({ user_id: userId, concept_id: conceptId, goal, artifact_type: format });
-    if (!res.success || !res.data) return null;
+    if (!res.success || !res.data) throw new Error(res.error);
 
     const payload = res.data.payload;
     cache.current.set(key, payload);

@@ -1,17 +1,17 @@
 import asyncio
 import logging
 from pathlib import PurePath
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints
 from pypdf.errors import PyPdfError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import enforce_daily_limit, get_current_user
 from app.core.config import settings
 from app.db.session import get_session
 from app.services.llm_service import groq_text
@@ -29,6 +29,15 @@ from app.rag.ingest import process_document
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# The browser enforces GOAL and MESSAGE too: see frontend/lib/limits.ts.
+MAX_GOAL_CHARS = 1000
+MAX_MESSAGE_CHARS = 4000
+MAX_REPLY_CHARS = 20_000  # our own earlier answers, sent back as history
+MAX_HISTORY = 20
+
+# Ids and option names. Nothing legitimate comes close to this.
+ShortText = Annotated[str, StringConstraints(max_length=100)]
 
 
 # ── Knowledge Graph export ────────────────────────────────────────────────
@@ -84,6 +93,7 @@ async def ingest(
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Files can be up to 10 MB")
 
+    await enforce_daily_limit(session, current_user, "ingest")
     user_id = current_user.id
     try:
         doc = await asyncio.to_thread(process_document, data, name)
@@ -106,8 +116,8 @@ async def ingest(
 # ── Ask ───────────────────────────────────────────────────────────────────
 
 class AskRequest(BaseModel):
-    concept_id: str
-    goal: str = ""
+    concept_id: ShortText
+    goal: str = Field(default="", max_length=MAX_GOAL_CHARS)
     artifact_type: Literal["cheatsheet", "flashcards", "quiz", "diagram", "audio"]
 
 
@@ -120,6 +130,7 @@ async def ask(
     found = await get_concept_with_context(session, current_user.id, payload.concept_id)
     if found is None:
         raise HTTPException(status_code=404, detail="Concept not found")
+    await enforce_daily_limit(session, current_user, "ask")
     concept, context = found
     prefs = await session.get(UserPreferences, current_user.id)
     mastery = await session.scalar(
@@ -251,8 +262,8 @@ MASTERY_DELTAS = {"view": 8, "flashcard": 15, "quiz_pass": 35, "quiz_fail": 8}
 
 
 class MasteryUpdateRequest(BaseModel):
-    concept_id: str
-    source: str  # view | flashcard | quiz_pass | quiz_fail
+    concept_id: ShortText
+    source: ShortText  # view | flashcard | quiz_pass | quiz_fail
 
 
 @router.post("/mastery/update")
@@ -290,8 +301,8 @@ async def mastery_update(
 # ── Goals + Preferences ────────────────────────────────────────────────────
 
 class UserGoalIn(BaseModel):
-    goal_text: str
-    target_concept_id: str | None = None
+    goal_text: str = Field(max_length=MAX_GOAL_CHARS)
+    target_concept_id: ShortText | None = None
 
 
 @router.get("/goals")
@@ -362,7 +373,7 @@ async def save_goal(
 
 
 class GoalSourcesIn(BaseModel):
-    source_ids: list[str]
+    source_ids: list[ShortText] = Field(max_length=100)
 
 
 @router.patch("/goals/{goal_id}/sources")
@@ -386,9 +397,9 @@ async def update_goal_sources(
 
 
 class UserPreferencesIn(BaseModel):
-    preferred_formats: list[str]
-    detail_level: str = "concise"
-    session_length: str = "micro"
+    preferred_formats: list[ShortText] = Field(max_length=10)
+    detail_level: ShortText = "concise"
+    session_length: ShortText = "micro"
 
 
 @router.post("/preferences")
@@ -461,11 +472,11 @@ async def get_stats(
 
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
-    content: str
+    content: str = Field(max_length=MAX_REPLY_CHARS)
 
 class ChatRequest(BaseModel):
-    message: str
-    history: list[ChatMessage] = []
+    message: str = Field(max_length=MAX_MESSAGE_CHARS)
+    history: list[ChatMessage] = Field(default=[], max_length=MAX_HISTORY)
 
 
 @router.post("/chat")
@@ -474,6 +485,7 @@ async def chat(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
+    await enforce_daily_limit(session, current_user, "chat")
     # Load user goal for context
     goal_result = await session.execute(
         select(UserGoal)
@@ -499,16 +511,19 @@ async def chat(
 # ── Text-to-Speech ────────────────────────────────────────────────────────────
 
 class TTSRequest(BaseModel):
-    text: str
-    voice: str = "en-US-Journey-F"  # natural, conversational voice
+    text: str = Field(max_length=MAX_REPLY_CHARS)
+    # Other voice families cost several times more per character.
+    voice: str = Field(default="en-US-Journey-F", pattern=r"^en-US-(Journey|Neural2)-[A-Z]$")
 
 
 @router.post("/tts")
 async def text_to_speech(
     payload: TTSRequest,
+    session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
     """Synthesize text to MP3 using Google Cloud TTS. Returns raw audio/mpeg bytes."""
+    await enforce_daily_limit(session, current_user, "tts")
     try:
         from google.cloud import texttospeech
         from google.oauth2 import service_account

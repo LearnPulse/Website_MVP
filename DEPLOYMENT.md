@@ -1,72 +1,78 @@
 # Deploying LearnPulse
 
-Neon (Postgres) + Cloud Run (backend) + Vercel (frontend). Run these in your own
-terminal. Never paste keys into a chat, a commit or a screenshot.
+| | Laptop | Live |
+|---|---|---|
+| Frontend | `npm run dev` | Vercel |
+| Backend | `uvicorn` | Cloud Run |
+| Database | Local Postgres | Neon |
+| Secrets | `backend/.env` | Secret Manager |
 
-## 1. Database
+Never put keys in this file, in git or in a chat.
 
-Create a free project at neon.tech and copy its connection string. Change the
-start from `postgresql://` to `postgresql+asyncpg://` and leave the rest alone.
+## 0. Before you start
+- [ ] Phases 0 and 1 in docs/PLAN.md are done
+- [ ] `pytest -q` passes, and the eval scores are good enough
+- [ ] Groq has a spending limit
+
+## 1. Live database (once)
+Create a Neon project and copy its connection string. Change the start to
+`postgresql+asyncpg://`. Then, from `backend/`:
 
 ```bash
-cd backend
-python3.11 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-read -rs DATABASE_URL && export DATABASE_URL    # paste it, press Enter
-alembic upgrade head
+read -rs LIVE_DB          # paste it, press Enter
+DATABASE_URL="$LIVE_DB" alembic upgrade head
 ```
 
-## 2. Check quality before shipping
-
-Get a key at console.groq.com/keys, and set a spending limit there.
-
+## 2. Secrets (once)
 ```bash
-read -rs GROQ_API_KEY && export GROQ_API_KEY
-EVAL_JUDGE_MODEL=openai/gpt-oss-20b python -m evals.run --repeat 3
-```
-
-## 3. Backend
-
-```bash
-gcloud config set project YOUR_PROJECT_ID
+gcloud config set project learn-pulse-494314
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
   artifactregistry.googleapis.com secretmanager.googleapis.com texttospeech.googleapis.com
 
-printf '%s' "$DATABASE_URL" | gcloud secrets create DATABASE_URL --data-file=-
-printf '%s' "$GROQ_API_KEY" | gcloud secrets create GROQ_API_KEY --data-file=-
+read -rs GROQ             # paste the key, press Enter
+printf '%s' "$LIVE_DB" | gcloud secrets create DATABASE_URL --data-file=-
+printf '%s' "$GROQ" | gcloud secrets create GROQ_API_KEY --data-file=-
 openssl rand -hex 32 | tr -d '\n' | gcloud secrets create JWT_SECRET_KEY --data-file=-
 
-PROJECT_NUMBER=$(gcloud projects describe YOUR_PROJECT_ID --format='value(projectNumber)')
+NUM=$(gcloud projects describe learn-pulse-494314 --format='value(projectNumber)')
 for s in DATABASE_URL GROQ_API_KEY JWT_SECRET_KEY; do
   gcloud secrets add-iam-policy-binding $s --role=roles/secretmanager.secretAccessor \
-    --member="serviceAccount:$PROJECT_NUMBER-compute@developer.gserviceaccount.com"
+    --member="serviceAccount:$NUM-compute@developer.gserviceaccount.com"
 done
+```
+If a secret already exists, use `gcloud secrets versions add NAME --data-file=-`.
 
+## 3. Backend (every release)
+Run any new migration on Neon first (step 1). Then, from `backend/`:
+
+```bash
 gcloud run deploy learnpulse-backend --source . --region us-central1 \
   --allow-unauthenticated --max-instances 2 \
   --set-secrets DATABASE_URL=DATABASE_URL:latest,GROQ_API_KEY=GROQ_API_KEY:latest,JWT_SECRET_KEY=JWT_SECRET_KEY:latest \
-  --set-env-vars 'GOOGLE_CLIENT_ID=YOUR_CLIENT_ID,CORS_ORIGINS=["https://YOUR_APP.vercel.app"]'
+  --set-env-vars 'GOOGLE_CLIENT_ID=YOUR_CLIENT_ID,CORS_ORIGINS=["https://website-mvp-rouge.vercel.app"]'
 ```
+Open `SERVICE_URL/health`. It should say `{"status":"ok"}`.
 
-Open `<service URL>/health`. It should say `{"status":"ok"}`.
+## 4. Google sign-in (once)
+In the OAuth client:
+- Origin: `https://website-mvp-rouge.vercel.app`
+- Redirect: `https://website-mvp-rouge.vercel.app/api/auth/callback/google`
 
-## 4. Google sign-in
-
-Google Cloud Console > APIs & Services > Credentials > OAuth client (web):
-
-- Origin: `https://YOUR_APP.vercel.app`
-- Redirect: `https://YOUR_APP.vercel.app/api/auth/callback/google`
-
-On the OAuth consent screen, publish the app, or only test users can sign in.
+Publish the consent screen, or only test users can sign in.
 
 ## 5. Frontend
+In Vercel, set the root directory to `frontend` and add `NEXT_PUBLIC_API_URL`
+(the service URL), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `NEXTAUTH_SECRET`
+and `NEXTAUTH_URL`. Redeploy after changing any of them.
 
-Import the repo in Vercel, set the root directory to `frontend`, and add
-`NEXT_PUBLIC_API_URL` (the service URL), `GOOGLE_CLIENT_ID`,
-`GOOGLE_CLIENT_SECRET`, `NEXTAUTH_SECRET` (`openssl rand -base64 32`) and
-`NEXTAUTH_URL` (the Vercel URL).
+## 6. Check it as a stranger
+- [ ] Sign in with a different Google account, on a phone
+- [ ] Upload a PDF, take a quiz, and see progress change
+- [ ] Redeploy the backend, and check the data is still there
 
-## 6. Try it as a stranger
-
-Sign in with a different Google account, upload a PDF, take a quiz. Then
-redeploy the backend and check the learning path is still there.
+## If it breaks
+```bash
+gcloud run services logs read learnpulse-backend --region us-central1 --limit 50
+gcloud run revisions list --service learnpulse-backend --region us-central1
+gcloud run services update-traffic learnpulse-backend --region us-central1 --to-revisions OLD_REVISION=100
+```

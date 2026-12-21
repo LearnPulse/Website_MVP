@@ -26,17 +26,19 @@ output, tests and evals. It hasn't been run with a real AI key, pushed or deploy
       and swap `python-jose` for `PyJWT`. Frontend: `next`, `next-auth`, then `npm audit`.
       *Done when:* tests pass, sign-in works, and no critical or high issue is left that
       affects us. Write down any you accept, and why.
+      *Left:* sign in with a real Google account. *Accepted:* Next 15 bundles an old `postcss`
+      (1 high). It only reads our own CSS while building; the fix needs Next 16.
 - [ ] **Fix expired logins.** `useAuth.ts` never replaces a saved token, so people get stuck
       after 7 days. *Done when:* a 401 clears the token and signs in again. **Div writes.**
 - [ ] **Limit usage per user.** Daily caps on `/ask`, `/chat`, `/ingest` and `/tts`, counted in
       Postgres. Also set a spending cap in Groq. *Done when:* going over returns a 429 with a
-      clear message, and a test proves it.
-- [ ] **Limit input length.** `max_length` on goals, chat messages and history.
+      clear message, and a test proves it. *Left:* the spending cap in Groq.
+- [x] **Limit input length.** `max_length` on goals, chat messages and history.
       *Done when:* an oversized request returns 422.
 - [ ] **Make it work on a phone.** The sidebar is always 248px wide. Use a bottom bar below
       `md`, then check every page at 375px. *Done when:* nothing scrolls sideways on a real
       phone. **Div writes.**
-- [ ] **Make the chat claim true.** The landing page says chat is "grounded in your own
+- [x] **Make the chat claim true.** The landing page says chat is "grounded in your own
       documents", but `/chat` never reads them. Change the wording now; see Phase 4.
 - [ ] **Deploy** using `DEPLOYMENT.md`. *Done when:* someone with a different Google account
       can finish the whole flow, and their data is still there after a redeploy.

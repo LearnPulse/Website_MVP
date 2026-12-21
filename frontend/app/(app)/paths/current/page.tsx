@@ -160,7 +160,7 @@ function ConceptPanel({
       }
     } catch (err) {
       console.error("Artifact request error:", err);
-      setArtifactError("Something went wrong. Please try again.");
+      setArtifactError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
     } finally {
       setLoadingFormat(null);
     }

@@ -8,7 +8,7 @@ An AI-powered adaptive learning app that turns your own documents into a persona
 
 | Layer | Technology |
 |---|---|
-| Frontend | Next.js 14 (App Router), TypeScript, Tailwind CSS |
+| Frontend | Next.js 15 (App Router), TypeScript, Tailwind CSS |
 | Auth | NextAuth.js + Google OAuth → backend JWT |
 | Backend | FastAPI, Python 3.11, asyncpg, SQLAlchemy 2 async |
 | LLM | Groq (`openai/gpt-oss-120b` by default) |

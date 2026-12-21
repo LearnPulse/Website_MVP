@@ -1,7 +1,10 @@
 """The API against a real Postgres, with Google sign-in and the model faked."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -9,10 +12,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.agent import concept_extractor
 from app.agent.artifacts import quiz as quiz_module
-from app.api import auth_routes
+from app.api import auth_routes, routes
 from app.core.config import DEFAULT_JWT_SECRET, settings
 from app.db import session as db
 from app.main import app
+from app.usage import DAILY_LIMITS
 
 
 def fake_extraction(prompt, **_):
@@ -109,6 +113,43 @@ def test_bad_uploads_are_refused(api, name, data, status) -> None:
     assert upload(api, sign_in(api, "ana"), name, data).status_code == status
 
 
+def pdf_saying(message: str) -> bytes:
+    """The smallest valid one-page PDF with this text on it."""
+    stream = f"BT /F1 12 Tf 72 720 Td ({message}) Tj ET".encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R"
+        b" /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    table = b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return out + b"xref\n0 6\n0000000000 65535 f \n%strailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % (table, len(out))
+
+
+def test_text_is_read_from_a_real_pdf(api, monkeypatch) -> None:
+    prompts = []
+    monkeypatch.setattr(concept_extractor, "groq_json", lambda prompt, **k: prompts.append(prompt) or fake_extraction(prompt))
+    assert upload(api, sign_in(api, "ana"), "notes.pdf", pdf_saying("Cats purr loudly")).status_code == 200
+    assert "Cats purr loudly" in prompts[0]
+
+
+@pytest.mark.parametrize(("key", "algorithm", "minutes"), [
+    (settings.jwt_secret_key, "HS256", -1),  # expired
+    ("an-attackers-own-signing-key-32-bytes", "HS256", 5),
+    (None, "none", 5),  # unsigned
+])
+def test_bad_tokens_are_refused(api, key, algorithm, minutes) -> None:
+    claims = {"sub": sign_in(api, "ana")["id"], "exp": datetime.now(timezone.utc) + timedelta(minutes=minutes)}
+    token = jwt.encode(claims, key, algorithm=algorithm)
+    assert api.get("/goals", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
 def test_refuses_to_start_in_production_with_the_default_key(monkeypatch) -> None:
     monkeypatch.setenv("K_SERVICE", "learnpulse")
     monkeypatch.setattr(settings, "jwt_secret_key", DEFAULT_JWT_SECRET)
@@ -153,3 +194,64 @@ def test_state_is_kept_per_user_and_used(api, monkeypatch) -> None:
         api.post("/ask", headers=user["headers"], json={"concept_id": concept["id"], "goal": "", "artifact_type": "quiz"})
     assert "with 5 multiple" in prompts[0] and "partway" in prompts[0]
     assert "with 4 multiple" in prompts[1] and "beginner" in prompts[1]
+
+
+@pytest.fixture
+def one_a_day(monkeypatch):
+    for action in DAILY_LIMITS:
+        monkeypatch.setitem(DAILY_LIMITS, action, 1)
+
+
+def test_going_over_a_daily_limit_is_refused(api, one_a_day, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(routes, "groq_text", lambda *a: calls.append(a) or "hi")
+    ana, ben = sign_in(api, "ana"), sign_in(api, "ben")
+    assert upload(api, ana).status_code == 200
+    ask = {"concept_id": concepts(api, ana)[0]["id"], "artifact_type": "quiz"}
+
+    def post(user, path, body):
+        return api.post(path, headers=user["headers"], json=body)
+
+    assert post(ana, "/ask", ask).status_code == 200
+    assert post(ana, "/chat", {"message": "hi"}).status_code == 200
+    over = [upload(api, ana), post(ana, "/ask", ask), post(ana, "/chat", {"message": "hi"})]
+    assert [r.status_code for r in over] == [429, 429, 429]
+    assert "today's limit of 1" in over[0].json()["detail"]
+    assert len(calls) == 1  # the refused chat never reached the model
+    assert post(ben, "/chat", {"message": "hi"}).status_code == 200  # limits aren't shared
+
+
+def test_speech_has_a_daily_limit(api, monkeypatch) -> None:
+    monkeypatch.setitem(DAILY_LIMITS, "tts", 0)  # so a mistake here can't call Google
+    ana = sign_in(api, "ana")
+    assert api.post("/tts", headers=ana["headers"], json={"text": "hi"}).status_code == 429
+
+
+def test_requests_sent_together_cannot_beat_the_limit(api, monkeypatch) -> None:
+    monkeypatch.setitem(DAILY_LIMITS, "chat", 3)
+    monkeypatch.setattr(routes, "groq_text", lambda *a: "hi")
+    ana = sign_in(api, "ana")
+    with ThreadPoolExecutor(8) as pool:
+        codes = list(pool.map(
+            lambda _: api.post("/chat", headers=ana["headers"], json={"message": "hi"}).status_code, range(8)))
+    assert sorted(codes) == [200] * 3 + [429] * 5
+
+
+def test_refused_input_does_not_use_up_the_limit(api, one_a_day) -> None:
+    ana = sign_in(api, "ana")
+    assert upload(api, ana, "photo.png").status_code == 415
+    assert upload(api, ana).status_code == 200
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/goals", {"goal_text": "x" * 1001}),
+    ("/ask", {"concept_id": "x", "artifact_type": "quiz", "goal": "x" * 1001}),
+    ("/chat", {"message": "x" * 4001}),
+    ("/chat", {"message": "hi", "history": [{"role": "user", "content": "x" * 20_001}]}),
+    ("/chat", {"message": "hi", "history": [{"role": "user", "content": "x"}] * 21}),
+    ("/tts", {"text": "x" * 20_001}),
+    ("/tts", {"text": "hi", "voice": "en-US-Studio-O"}),
+    ("/preferences", {"preferred_formats": ["x" * 101]}),
+])
+def test_oversized_input_is_refused(api, path, body) -> None:
+    assert api.post(path, headers=sign_in(api, "ana")["headers"], json=body).status_code == 422
