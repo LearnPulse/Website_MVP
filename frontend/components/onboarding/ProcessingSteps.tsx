@@ -12,10 +12,11 @@ const STEPS = [
 
 interface ProcessingStepsProps {
   conceptCount: number;
+  error: string | null;
   onDone: () => void;
 }
 
-export default function ProcessingSteps({ conceptCount, onDone }: ProcessingStepsProps) {
+export default function ProcessingSteps({ conceptCount, error, onDone }: ProcessingStepsProps) {
   const [completed, setCompleted] = useState(0);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -42,6 +43,10 @@ export default function ProcessingSteps({ conceptCount, onDone }: ProcessingStep
           {allDone ? `${conceptCount} concept${conceptCount !== 1 ? "s" : ""} extracted from your materials.` : "This takes 15–30 seconds."}
         </p>
       </div>
+
+      {error && (
+        <p role="alert" className="text-sm text-red-400">Some files weren&apos;t added: {error}</p>
+      )}
 
       {/* Progress bar */}
       <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden">

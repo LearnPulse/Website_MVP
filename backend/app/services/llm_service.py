@@ -7,21 +7,24 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+MAX_RETRIES = 2  # the evals raise this to wait out free-tier rate limits
+
 
 def _client() -> Groq:
-    return Groq(api_key=settings.groq_api_key)
+    return Groq(api_key=settings.groq_api_key, max_retries=MAX_RETRIES)
 
 
-def groq_json(prompt: str, temperature: float = 0.2) -> dict:
+def groq_json(prompt: str, temperature: float = 0.2, model: str | None = None) -> dict:
     """Call Groq and parse the response as JSON. Returns {} on failure."""
     try:
         resp = _client().chat.completions.create(
-            model=settings.groq_model,
+            model=model or settings.groq_model,
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"},
             temperature=temperature,
         )
-        return json.loads(resp.choices[0].message.content or "{}")
+        data = json.loads(resp.choices[0].message.content or "{}")
+        return data if isinstance(data, dict) else {}
     except Exception as exc:
         logger.warning("groq_json failed: %s", exc)
         return {}

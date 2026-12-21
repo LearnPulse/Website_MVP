@@ -1,4 +1,5 @@
 import logging
+from app.agent.learner import Learner
 from app.services.llm_service import groq_json
 
 logger = logging.getLogger(__name__)
@@ -12,21 +13,25 @@ Description: {concept_description}
 Context from their documents:
 {context}
 
+{learner}
+
 Return ONLY valid JSON — a list of term/definition pairs covering the key ideas:
 {{
   "entries": [
-    {{"term": "<key term>", "definition": "<clear 1-2 sentence definition>"}},
+    {{"term": "<key term>", "definition": "<clear definition>"}},
     ...
   ]
 }}
 
-Aim for 6–12 entries. Focus on what a student would need to remember at a glance.
+Write {how_many} entries. Focus on what a student would need to remember at a glance.
 """
 
 
-def generate_cheatsheet(concept: dict, context: str) -> dict:
+def generate_cheatsheet(concept: dict, context: str, learner: Learner = Learner()) -> dict:
     prompt = PROMPT.format(
         concept_name=concept.get("name", ""),
+        how_many=learner.how_many("cheatsheet"),
+        learner=learner.instructions(),
         concept_description=concept.get("description", ""),
         context=context[:3000],
     )

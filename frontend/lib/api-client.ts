@@ -15,6 +15,12 @@ import type {
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+/** The backend's own message when it has one, such as a daily limit. */
+async function errorMessage(response: Response): Promise<string> {
+  const body = await response.json().catch(() => null);
+  return typeof body?.detail === "string" ? body.detail : "Something went wrong. Please try again.";
+}
+
 class APIClient {
   private baseUrl: string;
 
@@ -39,8 +45,7 @@ class APIClient {
       });
 
       if (!response.ok) {
-        const body = await response.text();
-        return { success: false, error: `HTTP ${response.status}: ${body}` };
+        return { success: false, error: await errorMessage(response) };
       }
 
       const data = await response.json();
@@ -96,7 +101,7 @@ class APIClient {
         headers: this.authHeaders(),
         body: formData,
       });
-      if (!response.ok) return { success: false, error: `Upload failed: ${response.statusText}` };
+      if (!response.ok) return { success: false, error: await errorMessage(response) };
       return { success: true, data: await response.json() };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : "Upload failed" };
@@ -116,9 +121,9 @@ class APIClient {
     return this.request<ProgressResponse>(`/progress/${userId}${qs}`);
   }
 
-  /** Fire after artifact interaction: view (+8), flashcard (+15), quiz_pass (+35), quiz_fail (+8). */
-  async updateMastery(req: MasteryUpdateRequest): Promise<ApiResponse<void>> {
-    return this.request("/mastery/update", { method: "POST", body: JSON.stringify(req) });
+  /** Report practice on a concept. The server returns the points earned (0 if already counted today). */
+  async updateMastery(req: MasteryUpdateRequest): Promise<ApiResponse<{ delta: number }>> {
+    return this.request<{ delta: number }>("/mastery/update", { method: "POST", body: JSON.stringify(req) });
   }
 
   /** Get knowledge graph nodes + edges with mastery overlay for visualization. */
@@ -132,18 +137,18 @@ class APIClient {
   }
 
   /** Synthesize text to MP3 via Google TTS. Returns an object URL you can pass to <audio>. */
-  async synthesizeSpeech(text: string, voice?: string): Promise<string | null> {
+  async synthesizeSpeech(text: string, voice?: string): Promise<ApiResponse<string>> {
     try {
       const response = await fetch(`${this.baseUrl}/tts`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...this.authHeaders() },
         body: JSON.stringify({ text, voice }),
       });
-      if (!response.ok) return null;
+      if (!response.ok) return { success: false, error: await errorMessage(response) };
       const blob = await response.blob();
-      return URL.createObjectURL(blob);
+      return { success: true, data: URL.createObjectURL(blob) };
     } catch {
-      return null;
+      return { success: false, error: "Could not reach the server." };
     }
   }
 }

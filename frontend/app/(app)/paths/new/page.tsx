@@ -36,6 +36,7 @@ export default function NewPathPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
   const [conceptCount, setConceptCount] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   async function handleGoalContinue() {
     if (!userId) return;
@@ -57,6 +58,7 @@ export default function NewPathPage() {
     const results = await Promise.all(files.map((f) => apiClient.uploadDocument(f, userId)));
     const total = results.reduce((acc, r) => acc + (r.data?.concept_count ?? 0), 0);
     setConceptCount(total);
+    setUploadError(results.find((r) => !r.success)?.error ?? null);
     setUploading(false);
     // Link the uploaded source_ids to this goal so concepts are filtered per path
     if (goalId) {
@@ -98,6 +100,7 @@ export default function NewPathPage() {
           {step === 3 && (
             <ProcessingSteps
               conceptCount={conceptCount}
+              error={uploadError}
               onDone={() => { clearNewUserFlag(); router.push(goalId ? `/paths/current?goal_id=${goalId}` : "/dashboard"); }}
             />
           )}

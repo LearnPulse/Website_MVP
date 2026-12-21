@@ -1,4 +1,5 @@
 import logging
+from app.agent.learner import Learner
 from app.services.llm_service import groq_json
 
 logger = logging.getLogger(__name__)
@@ -8,6 +9,8 @@ You are generating flashcards for a student learning about: {concept_name}
 
 Context from their documents:
 {context}
+
+{learner}
 
 Return ONLY valid JSON:
 {{
@@ -21,13 +24,15 @@ Return ONLY valid JSON:
   ]
 }}
 
-Generate 6–10 cards. Each card should test one specific idea.
+Generate {how_many} cards. Each card should test one specific idea.
 """
 
 
-def generate_flashcards(concept: dict, context: str) -> dict:
+def generate_flashcards(concept: dict, context: str, learner: Learner = Learner()) -> dict:
     prompt = PROMPT.format(
         concept_name=concept.get("name", ""),
+        how_many=learner.how_many("flashcards"),
+        learner=learner.instructions(),
         context=context[:3000],
     )
     data = groq_json(prompt, temperature=0.4)

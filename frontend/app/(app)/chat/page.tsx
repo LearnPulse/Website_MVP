@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useAuth } from "@/hooks/useAuth";
+import { MAX_MESSAGE_CHARS } from "@/lib/limits";
 
 interface Message {
   id: string;
@@ -12,9 +13,9 @@ interface Message {
 }
 
 const SUGGESTIONS = [
-  "Summarize my learning path",
-  "What should I study next?",
-  "Explain the hardest concept",
+  "Where should I start with my goal?",
+  "Make me a one-week study plan",
+  "Give me a practice question",
 ];
 
 export default function ChatPage() {
@@ -51,11 +52,9 @@ export default function ChatPage() {
         }
       );
 
-      let reply = "Chat is coming soon. In the meantime, explore your learning path.";
-      if (res.ok) {
-        const data = await res.json();
-        reply = data.reply ?? reply;
-      }
+      const data = await res.json();
+      const reply = data.reply
+        ?? (typeof data.detail === "string" ? data.detail : "Something went wrong. Please try again.");
 
       setMessages((prev) => [
         ...prev,
@@ -77,7 +76,7 @@ export default function ChatPage() {
       {/* Header */}
       <div className="px-8 py-5 border-b border-line flex-shrink-0">
         <h1 className="text-xl font-bold tracking-tight text-ink">Chat</h1>
-        <p className="text-sm text-dim mt-0.5">Ask anything about your learning materials</p>
+        <p className="text-sm text-dim mt-0.5">Ask anything about your learning goal</p>
       </div>
 
       {/* Messages */}
@@ -91,9 +90,9 @@ export default function ChatPage() {
               </svg>
             </div>
             <div>
-              <p className="text-base font-semibold text-ink mb-1">Ask about your concepts</p>
+              <p className="text-base font-semibold text-ink mb-1">Ask a study question</p>
               <p className="text-sm text-dim max-w-xs leading-relaxed">
-                Search your uploaded materials and get instant answers.
+                Answers come from general AI knowledge and your goal, not your uploaded files.
               </p>
             </div>
             <div className="flex flex-wrap justify-center gap-2 mt-2">
@@ -185,6 +184,7 @@ export default function ChatPage() {
           <textarea
             ref={textareaRef}
             rows={1}
+            maxLength={MAX_MESSAGE_CHARS}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {

@@ -202,7 +202,7 @@ export default function ConceptCard({ concept, isLast, onArtifactRequest, onMast
                 {activeArtifact.format === "quiz" && (
                   <Quiz
                     payload={activeArtifact.payload as any}
-                    onAnswer={(correct) => onMasteryUpdate(correct ? "quiz_pass" : "quiz_fail")}
+                    onFinish={(passed) => onMasteryUpdate(passed ? "quiz_pass" : "quiz_fail")}
                   />
                 )}
                 {activeArtifact.format === "diagram" && (

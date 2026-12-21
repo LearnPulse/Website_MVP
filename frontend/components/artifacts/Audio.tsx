@@ -29,10 +29,10 @@ export default function Audio({ payload }: { payload: AudioPayload }) {
     if (!payload.transcript) return;
     setLoading(true);
     setError(null);
-    const url = await apiClient.synthesizeSpeech(payload.transcript, voice);
+    const res = await apiClient.synthesizeSpeech(payload.transcript, voice);
     setLoading(false);
-    if (!url) { setError("Failed to generate audio. Please try again."); return; }
-    setAudioUrl(url);
+    if (!res.data) { setError(res.error ?? "Failed to generate audio. Please try again."); return; }
+    setAudioUrl(res.data);
 
     // Auto-play once ready
     setTimeout(() => audioRef.current?.play(), 100);

@@ -1,26 +1,47 @@
 import asyncio
 import logging
-import uuid
-from pathlib import Path
+from pathlib import PurePath
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import Response
-from pydantic import BaseModel
-from sqlalchemy import select
+from pydantic import BaseModel, Field, StringConstraints
+from pypdf.errors import PyPdfError
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import enforce_daily_limit, get_current_user
 from app.core.config import settings
 from app.db.session import get_session
 from app.services.llm_service import groq_text
-from app.knowledge_graph import get_concept, get_all_concepts, get_ordered_concepts, get_user_subgraph, load_kg
+from app.knowledge_graph import (
+    get_all_concepts,
+    get_concept_with_context,
+    get_ordered_concepts,
+    load_user_graph,
+    save_document,
+)
 from app.models.user import User, UserConcept, UserGoal, UserPreferences
-from app.agent.orchestrator import run_orchestrator
-from app.rag.ingest import ingest_document
+from app.agent.learner import Learner
+from app.models.knowledge import Concept
+from app.usage import first_time_today
+from app.agent.orchestrator import GenerationFailed, generate_artifact
+from app.rag.ingest import process_document
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# The browser enforces GOAL and MESSAGE too: see frontend/lib/limits.ts.
+MAX_GOAL_CHARS = 1000
+MAX_MESSAGE_CHARS = 4000
+MAX_REPLY_CHARS = 20_000  # our own earlier answers, sent back as history
+MAX_HISTORY = 20
+
+# Ids and option names. Nothing legitimate comes close to this.
+ShortText = Annotated[str, StringConstraints(max_length=100)]
 
 
 # ── Knowledge Graph export ────────────────────────────────────────────────
@@ -31,7 +52,7 @@ async def get_graph(
     session: AsyncSession = Depends(get_session),
 ):
     """Return this user's knowledge graph with per-concept mastery scores for visualization."""
-    G = get_user_subgraph(load_kg(), str(current_user.id))
+    G = await load_user_graph(session, current_user.id)
 
     result = await session.execute(
         select(UserConcept).where(UserConcept.user_id == current_user.id)
@@ -59,28 +80,49 @@ async def get_graph(
 
 # ── Ingest ────────────────────────────────────────────────────────────────
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+UPLOAD_TYPES = (".pdf", ".txt", ".md")
+
+
 @router.post("/ingest")
 async def ingest(
     file: UploadFile = File(...),
-    user_id: str = Form(...),
+    session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    upload_dir = Path(settings.upload_dir)
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = upload_dir / file.filename
-    dest.write_bytes(await file.read())
+    name = PurePath(file.filename or "").name
+    if not name.lower().endswith(UPLOAD_TYPES):
+        raise HTTPException(status_code=415, detail="Upload a PDF, TXT or MD file")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Files can be up to 10 MB")
 
-    # ingest_document is CPU/IO-bound sync — run in thread pool to avoid blocking the event loop
-    result = await asyncio.to_thread(ingest_document, str(dest), str(current_user.id))
-    return result
+    await enforce_daily_limit(session, current_user, "ingest")
+    user_id = current_user.id
+    try:
+        doc = await asyncio.to_thread(process_document, data, name)
+    except PyPdfError as exc:
+        raise HTTPException(status_code=422, detail="Couldn't read that PDF") from exc
+    if not doc["chunks"]:
+        raise HTTPException(status_code=422, detail="No text found. Scanned PDFs aren't supported yet")
+    if not doc["concepts"]:
+        raise HTTPException(status_code=502, detail="Couldn't extract concepts. Please try again")
+
+    await save_document(session, user_id=user_id, doc_name=name, **doc)
+    return {
+        "status": "ok",
+        "source_id": doc["source_id"],
+        "chunks": len(doc["chunks"]),
+        "concept_count": len(doc["concepts"]),
+    }
 
 
-# ── Ask (orchestrator) ────────────────────────────────────────────────────
+# ── Ask ───────────────────────────────────────────────────────────────────
 
 class AskRequest(BaseModel):
-    concept_id: str
-    goal: str
-    artifact_type: str
+    concept_id: ShortText
+    goal: str = Field(default="", max_length=MAX_GOAL_CHARS)
+    artifact_type: Literal["cheatsheet", "flashcards", "quiz", "diagram", "audio"]
 
 
 @router.post("/ask")
@@ -89,17 +131,36 @@ async def ask(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    try:
-        result = await run_orchestrator(
-            user_id=str(current_user.id),
-            concept_id=payload.concept_id,
-            goal=payload.goal,
-            artifact_type=payload.artifact_type,
+    found = await get_concept_with_context(session, current_user.id, payload.concept_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Concept not found")
+    await enforce_daily_limit(session, current_user, "ask")
+    concept, context = found
+    prefs = await session.get(UserPreferences, current_user.id)
+    mastery = await session.scalar(
+        select(UserConcept.mastery_score).where(
+            UserConcept.user_id == current_user.id,
+            UserConcept.concept_id == payload.concept_id,
         )
-        return result
-    except Exception as exc:
-        logger.error("Orchestrator failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=str(exc))
+    )
+    learner = Learner(
+        goal=payload.goal,
+        session_length=prefs.session_length if prefs else "micro",
+        detail_level=prefs.detail_level if prefs else "concise",
+        mastery=mastery or 0,
+    )
+    try:
+        artifact = await asyncio.to_thread(
+            generate_artifact, concept, context, payload.artifact_type, learner
+        )
+    except GenerationFailed as exc:
+        logger.error("Generation failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Couldn't generate that. Please try again") from exc
+    return {
+        "artifact_type": payload.artifact_type,
+        "concept_id": payload.concept_id,
+        "payload": artifact,
+    }
 
 
 # ── Progress ──────────────────────────────────────────────────────────────
@@ -147,7 +208,7 @@ async def get_progress(
 
     # Build ordered concept list — scoped to this user only, then optionally
     # narrowed to a specific goal's source_ids.
-    G = get_user_subgraph(load_kg(), str(current_user.id))
+    G = await load_user_graph(session, current_user.id)
     ordered_ids = get_ordered_concepts(G)
     all_nodes = {c["id"]: c for c in get_all_concepts(G)}
 
@@ -201,12 +262,18 @@ async def get_progress(
 
 # ── Mastery update ────────────────────────────────────────────────────────
 
-MASTERY_DELTAS = {"view": 8, "flashcard": 15, "quiz_pass": 35, "quiz_fail": 8}
+# Mastery is earned by kinds of practice, and each kind counts once per concept
+# per UTC day. Without that, retrying the same quiz would farm points. A passed
+# quiz (55) alone unlocks what comes next (50 or more); "done" (70 or more) also needs
+# another kind of practice. Points never go above 100.
+MASTERY_POINTS = {"view": 8, "flashcard": 15, "quiz_pass": 55, "quiz_fail": 10}
+CREDIT_KIND = {"view": "view", "flashcard": "flashcard", "quiz_pass": "quiz", "quiz_fail": "quiz"}
+MAX_MASTERY = 100
 
 
 class MasteryUpdateRequest(BaseModel):
-    concept_id: str
-    source: str  # view | flashcard | quiz_pass | quiz_fail
+    concept_id: ShortText
+    source: Literal["view", "flashcard", "quiz_pass", "quiz_fail"]
 
 
 @router.post("/mastery/update")
@@ -215,28 +282,30 @@ async def mastery_update(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    from datetime import datetime, timezone
+    concept = await session.get(Concept, payload.concept_id)
+    if concept is None or concept.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Concept not found")
 
-    delta = MASTERY_DELTAS.get(payload.source, 8)
-    stmt = (
+    kind = CREDIT_KIND[payload.source]
+    if not await first_time_today(session, current_user.id, f"credit:{kind}:{concept.id}"):
+        await session.commit()
+        return {"status": "ok", "delta": 0}
+
+    delta = MASTERY_POINTS[payload.source]
+    now = datetime.now(timezone.utc)
+    await session.execute(
         pg_insert(UserConcept)
-        .values(
-            user_id=current_user.id,
-            concept_id=payload.concept_id,
-            mastery_score=delta,
-            review_count=1,
-            last_reviewed_at=datetime.now(timezone.utc),
-        )
+        .values(user_id=current_user.id, concept_id=concept.id, mastery_score=delta,
+                review_count=1, last_reviewed_at=now)
         .on_conflict_do_update(
             constraint="uq_user_concept",
             set_={
-                "mastery_score": UserConcept.mastery_score + delta,
+                "mastery_score": func.least(UserConcept.mastery_score + delta, MAX_MASTERY),
                 "review_count": UserConcept.review_count + 1,
-                "last_reviewed_at": datetime.now(timezone.utc),
+                "last_reviewed_at": now,
             },
         )
     )
-    await session.execute(stmt)
     await session.commit()
     return {"status": "ok", "delta": delta}
 
@@ -244,8 +313,8 @@ async def mastery_update(
 # ── Goals + Preferences ────────────────────────────────────────────────────
 
 class UserGoalIn(BaseModel):
-    goal_text: str
-    target_concept_id: str | None = None
+    goal_text: str = Field(max_length=MAX_GOAL_CHARS)
+    target_concept_id: ShortText | None = None
 
 
 @router.get("/goals")
@@ -262,7 +331,7 @@ async def list_goals(
     goals = result.scalars().all()
 
     # Use user-scoped graph so counts are accurate per-user
-    G = get_user_subgraph(load_kg(), str(current_user.id))
+    G = await load_user_graph(session, current_user.id)
     all_nodes = {c["id"]: c for c in get_all_concepts(G)}
     mastery_result = await session.execute(
         select(UserConcept).where(UserConcept.user_id == current_user.id)
@@ -316,7 +385,7 @@ async def save_goal(
 
 
 class GoalSourcesIn(BaseModel):
-    source_ids: list[str]
+    source_ids: list[ShortText] = Field(max_length=100)
 
 
 @router.patch("/goals/{goal_id}/sources")
@@ -340,9 +409,9 @@ async def update_goal_sources(
 
 
 class UserPreferencesIn(BaseModel):
-    preferred_formats: list[str]
-    detail_level: str = "concise"
-    session_length: str = "micro"
+    preferred_formats: list[ShortText] = Field(max_length=10)
+    detail_level: ShortText = "concise"
+    session_length: ShortText = "micro"
 
 
 @router.post("/preferences")
@@ -414,12 +483,12 @@ async def get_stats(
 # ── Chat ──────────────────────────────────────────────────────────────────
 
 class ChatMessage(BaseModel):
-    role: str
-    content: str
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=MAX_REPLY_CHARS)
 
 class ChatRequest(BaseModel):
-    message: str
-    history: list[ChatMessage] = []
+    message: str = Field(max_length=MAX_MESSAGE_CHARS)
+    history: list[ChatMessage] = Field(default=[], max_length=MAX_HISTORY)
 
 
 @router.post("/chat")
@@ -428,6 +497,7 @@ async def chat(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
+    await enforce_daily_limit(session, current_user, "chat")
     # Load user goal for context
     goal_result = await session.execute(
         select(UserGoal)
@@ -443,7 +513,7 @@ async def chat(
     for msg in payload.history[-6:]:
         history.append({"role": msg.role, "content": msg.content})
 
-    reply = groq_text(payload.message, temperature=0.5, history=history)
+    reply = await asyncio.to_thread(groq_text, payload.message, 0.5, history)
     if not reply:
         reply = "Something went wrong. Please try again in a moment."
 
@@ -453,16 +523,19 @@ async def chat(
 # ── Text-to-Speech ────────────────────────────────────────────────────────────
 
 class TTSRequest(BaseModel):
-    text: str
-    voice: str = "en-US-Journey-F"  # natural, conversational voice
+    text: str = Field(max_length=MAX_REPLY_CHARS)
+    # Other voice families cost several times more per character.
+    voice: str = Field(default="en-US-Journey-F", pattern=r"^en-US-(Journey|Neural2)-[A-Z]$")
 
 
 @router.post("/tts")
 async def text_to_speech(
     payload: TTSRequest,
+    session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
     """Synthesize text to MP3 using Google Cloud TTS. Returns raw audio/mpeg bytes."""
+    await enforce_daily_limit(session, current_user, "tts")
     try:
         from google.cloud import texttospeech
         from google.oauth2 import service_account

@@ -42,14 +42,17 @@ function QuizCard({ question, onAnswer }: { question: QuizQuestion; onAnswer: (c
       </div>
       {answered && (
         <p className={`text-xs font-medium mt-1 ${selected === question.correct_index ? "text-primary" : "text-red-500"}`}>
-          {selected === question.correct_index ? "Correct! +35 mastery" : "Not quite — +8 mastery"}
+          {selected === question.correct_index ? "Correct!" : "Not quite"}
         </p>
       )}
     </div>
   );
 }
 
-export default function Quiz({ payload, onAnswer }: { payload: QuizPayload; onAnswer?: (correct: boolean) => void }) {
+const PASS_PERCENT = 70;
+
+/** Reports once, when the last question is answered: passed or not. */
+export default function Quiz({ payload, onFinish }: { payload: QuizPayload; onFinish?: (passed: boolean) => void }) {
   const [qIdx, setQIdx] = useState(0);
   const [done, setDone] = useState(false);
   const [score, setScore] = useState(0);
@@ -57,11 +60,12 @@ export default function Quiz({ payload, onAnswer }: { payload: QuizPayload; onAn
   if (!payload.questions?.length) return <p className="text-sm text-dim">No questions generated.</p>;
 
   function handleAnswer(correct: boolean) {
-    if (correct) setScore((s) => s + 1);
-    onAnswer?.(correct);
+    const newScore = score + (correct ? 1 : 0);
+    setScore(newScore);
     setTimeout(() => {
       if (qIdx + 1 >= payload.questions.length) {
         setDone(true);
+        onFinish?.((newScore / payload.questions.length) * 100 >= PASS_PERCENT);
       } else {
         setQIdx((i) => i + 1);
       }
@@ -78,7 +82,7 @@ export default function Quiz({ payload, onAnswer }: { payload: QuizPayload; onAn
         <div>
           <p className="text-sm font-semibold text-ink">{score} of {payload.questions.length} correct</p>
           <p className="text-xs text-primary font-medium mt-0.5">
-            {pct >= 70 ? "+35 mastery — quiz passed!" : "+8 mastery"}
+            {pct >= PASS_PERCENT ? "Quiz passed!" : `Pass mark is ${PASS_PERCENT}%`}
           </p>
         </div>
         <button

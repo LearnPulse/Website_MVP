@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { MAX_GOAL_CHARS } from "@/lib/limits";
 
 const SUGGESTIONS = [
   "Transformer architecture",
@@ -40,6 +41,7 @@ export default function GoalInput({ value, onChange, onContinue }: GoalInputProp
         <textarea
           className="w-full bg-transparent px-5 py-4 text-white placeholder:text-white/25 text-base resize-none focus:outline-none"
           rows={4}
+          maxLength={MAX_GOAL_CHARS}
           placeholder="e.g. I want to understand how attention mechanisms work in transformers"
           value={value}
           onChange={(e) => onChange(e.target.value)}

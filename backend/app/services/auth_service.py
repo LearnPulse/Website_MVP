@@ -1,9 +1,9 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import jwt
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
-from jose import JWTError, jwt
 
 from app.core.config import settings
 
@@ -35,5 +35,5 @@ def decode_access_token(token: str) -> Optional[dict]:
     """Decode and verify a backend JWT. Returns None if invalid/expired."""
     try:
         return jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
-    except JWTError:
+    except jwt.InvalidTokenError:
         return None
