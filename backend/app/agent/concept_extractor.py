@@ -1,10 +1,13 @@
 """Turn a document's chunks into concepts and the links between them."""
 
+import logging
 import uuid
 
 import networkx as nx
 
 from app.services.llm_service import groq_json
+
+logger = logging.getLogger(__name__)
 
 MAX_CHUNKS = 30  # what fits comfortably in one prompt
 
@@ -100,11 +103,22 @@ def clean_extraction(data: dict, chunk_ids: set[str]) -> tuple[list[dict], list[
 
 
 def extract_concepts(chunks: list[dict]) -> tuple[list[dict], list[dict]]:
-    """[{id, text}, ...] -> (concepts, relationships), checked and ready to save."""
+    """[{id, text}, ...] -> (concepts, relationships), checked and ready to save.
+
+    The model sees short labels (c0, c1, ...) instead of the real chunk ids.
+    Real ids are long, and a model copying them makes small typos, which would
+    make the check below drop the concept for citing a chunk that doesn't exist.
+    """
     if not chunks:
         return [], []
-    chunks_text = "\n\n".join(
-        f"[chunk_id: {c['id']}]\n{c['text']}" for c in chunks[:MAX_CHUNKS]
-    )
+    used = chunks[:MAX_CHUNKS]
+    real_id = {f"c{i}": c["id"] for i, c in enumerate(used)}
+    chunks_text = "\n\n".join(f"[chunk_id: c{i}]\n{c['text']}" for i, c in enumerate(used))
     data = groq_json(EXTRACTION_PROMPT.format(chunks=chunks_text), temperature=0.2)
-    return clean_extraction(data, {c["id"] for c in chunks[:MAX_CHUNKS]})
+    concepts, relationships = clean_extraction(data, set(real_id))
+    for c in concepts:
+        c["chunk_ids"] = [real_id[i] for i in c["chunk_ids"]]
+    proposed = len(data.get("concepts") or []) if isinstance(data, dict) else 0
+    if proposed > len(concepts):
+        logger.warning("Extraction: kept %d of %d proposed concepts", len(concepts), proposed)
+    return concepts, relationships

@@ -107,7 +107,6 @@ function StateBadge({ state }: { state: ConceptProgress["state"] }) {
   );
 }
 
-const XP_AMOUNTS: Record<string, number> = { view: 8, flashcard: 15, quiz_pass: 35, quiz_fail: 8 };
 
 // ── Concept panel ───────────────────────────────────────────────────────────
 
@@ -135,9 +134,11 @@ function ConceptPanel({
 
   async function markMastery(source: "view" | "flashcard" | "quiz_pass" | "quiz_fail") {
     if (!userId) return;
-    await apiClient.updateMastery({ concept_id: concept.id, source });
+    const res = await apiClient.updateMastery({ concept_id: concept.id, source });
     onMasteryUpdate();
-    const amount = XP_AMOUNTS[source];
+    // The server decides the points: practice counts once per concept per day.
+    const amount = res.success ? res.data?.delta ?? 0 : 0;
+    if (amount <= 0) return;
     setXpToast({ amount, key: Date.now() });
     setTimeout(() => setXpToast(null), 2000);
   }
@@ -277,7 +278,7 @@ function ConceptPanel({
               {activeArtifact.format === "quiz" && (
                 <Quiz
                   payload={activeArtifact.payload as any}
-                  onAnswer={(correct) => markMastery(correct ? "quiz_pass" : "quiz_fail")}
+                  onFinish={(passed) => markMastery(passed ? "quiz_pass" : "quiz_fail")}
                 />
               )}
               {activeArtifact.format === "diagram" && <Diagram payload={activeArtifact.payload as any} />}

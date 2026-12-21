@@ -7,7 +7,9 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StringConstraints
 from pypdf.errors import PyPdfError
-from sqlalchemy import select
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +26,8 @@ from app.knowledge_graph import (
 )
 from app.models.user import User, UserConcept, UserGoal, UserPreferences
 from app.agent.learner import Learner
+from app.models.knowledge import Concept
+from app.usage import first_time_today
 from app.agent.orchestrator import GenerationFailed, generate_artifact
 from app.rag.ingest import process_document
 
@@ -258,12 +262,18 @@ async def get_progress(
 
 # ── Mastery update ────────────────────────────────────────────────────────
 
-MASTERY_DELTAS = {"view": 8, "flashcard": 15, "quiz_pass": 35, "quiz_fail": 8}
+# Mastery is earned by kinds of practice, and each kind counts once per concept
+# per UTC day. Without that, retrying the same quiz would farm points. A passed
+# quiz alone unlocks what comes next (50 or more); "done" (70 or more) also needs
+# another kind of practice. Points never go above 100.
+MASTERY_POINTS = {"view": 8, "flashcard": 15, "quiz_pass": 50, "quiz_fail": 10}
+CREDIT_KIND = {"view": "view", "flashcard": "flashcard", "quiz_pass": "quiz", "quiz_fail": "quiz"}
+MAX_MASTERY = 100
 
 
 class MasteryUpdateRequest(BaseModel):
     concept_id: ShortText
-    source: ShortText  # view | flashcard | quiz_pass | quiz_fail
+    source: Literal["view", "flashcard", "quiz_pass", "quiz_fail"]
 
 
 @router.post("/mastery/update")
@@ -272,28 +282,30 @@ async def mastery_update(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    from datetime import datetime, timezone
+    concept = await session.get(Concept, payload.concept_id)
+    if concept is None or concept.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Concept not found")
 
-    delta = MASTERY_DELTAS.get(payload.source, 8)
-    stmt = (
+    kind = CREDIT_KIND[payload.source]
+    if not await first_time_today(session, current_user.id, f"credit:{kind}:{concept.id}"):
+        await session.commit()
+        return {"status": "ok", "delta": 0}
+
+    delta = MASTERY_POINTS[payload.source]
+    now = datetime.now(timezone.utc)
+    await session.execute(
         pg_insert(UserConcept)
-        .values(
-            user_id=current_user.id,
-            concept_id=payload.concept_id,
-            mastery_score=delta,
-            review_count=1,
-            last_reviewed_at=datetime.now(timezone.utc),
-        )
+        .values(user_id=current_user.id, concept_id=concept.id, mastery_score=delta,
+                review_count=1, last_reviewed_at=now)
         .on_conflict_do_update(
             constraint="uq_user_concept",
             set_={
-                "mastery_score": UserConcept.mastery_score + delta,
+                "mastery_score": func.least(UserConcept.mastery_score + delta, MAX_MASTERY),
                 "review_count": UserConcept.review_count + 1,
-                "last_reviewed_at": datetime.now(timezone.utc),
+                "last_reviewed_at": now,
             },
         )
     )
-    await session.execute(stmt)
     await session.commit()
     return {"status": "ok", "delta": delta}
 

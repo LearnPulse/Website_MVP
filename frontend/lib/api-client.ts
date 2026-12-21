@@ -121,9 +121,9 @@ class APIClient {
     return this.request<ProgressResponse>(`/progress/${userId}${qs}`);
   }
 
-  /** Fire after artifact interaction: view (+8), flashcard (+15), quiz_pass (+35), quiz_fail (+8). */
-  async updateMastery(req: MasteryUpdateRequest): Promise<ApiResponse<void>> {
-    return this.request("/mastery/update", { method: "POST", body: JSON.stringify(req) });
+  /** Report practice on a concept. The server returns the points earned (0 if already counted today). */
+  async updateMastery(req: MasteryUpdateRequest): Promise<ApiResponse<{ delta: number }>> {
+    return this.request<{ delta: number }>("/mastery/update", { method: "POST", body: JSON.stringify(req) });
   }
 
   /** Get knowledge graph nodes + edges with mastery overlay for visualization. */

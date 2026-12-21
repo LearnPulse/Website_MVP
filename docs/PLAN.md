@@ -43,6 +43,14 @@ output, tests and evals. It hasn't been run with a real AI key, pushed or deploy
 - [ ] **Deploy** using `DEPLOYMENT.md`. *Done when:* someone with a different Google account
       can finish the whole flow, and their data is still there after a redeploy.
 
+- [x] **Mastery can't be farmed.** Every correct answer used to add 35, retries added more,
+      there was no cap, and the server didn't check the concept was yours. Now the quiz reports
+      once at the end (pass is 70%), each kind of practice (view, flashcards, quiz) counts once
+      per concept per day, mastery stops at 100, and points are decided by the server.
+- [x] **Concepts weren't silently dropped.** The model mistyped long chunk ids, so the
+      grounding check threw concepts away. It now sees short labels (c0, c1...), and a dropped
+      concept is logged.
+
 **Stop here and share it.** Get 3 to 5 people using it before Phase 2.
 
 ## Next: Agentic tutor with LangGraph (first task after launch)
@@ -75,6 +83,25 @@ but it only writes through validated tools.
 - **Safety:** instructions hidden in a document don't make it call tools or change data.
 - **Efficiency:** number of steps and AI calls per answer, so cost stays predictable.
 - **Ownership:** tools never return another user's data, even if the model asks for it.
+
+## Next: Study sessions (right after the agent)
+
+Today each mode is generated fresh and forgotten when you leave it.
+
+- [ ] **Save each generated artifact** (quiz, flashcards...) as a session row: concept,
+      mode, content, answers so far, and finished or not. *Done when:* leaving a quiz halfway
+      and coming back picks up on the same question.
+- [ ] **No repeats.** A new quiz on a concept avoids questions already asked (pass earlier stems
+      to the prompt, and check in code that none repeat). Retrying shows the same quiz as review
+      and earns nothing new.
+- [ ] **Back and next buttons** in quizzes and flashcards, so you can review answered
+      questions. Answers already given stay locked.
+- [ ] **Grade on the server.** The browser gets questions without the answer key, sends each
+      choice, and the server marks it and awards mastery from the saved session. Today the
+      browser knows the answers and says "passed", so anyone could claim points with one request.
+- [ ] **Merge duplicate concepts** when a goal has two uploads covering the same idea (same
+      name after lowercasing and trimming). Decide what happens to progress already made on
+      both copies: keep the higher score.
 
 ## Phase 2: Know when it breaks (1 to 2 days)
 

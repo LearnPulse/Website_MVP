@@ -76,9 +76,25 @@ def test_upload_learn_and_unlock(api) -> None:
 
     quiz = api.post("/ask", headers=ana["headers"], json={"concept_id": first["id"], "goal": "", "artifact_type": "quiz"})
     assert quiz.status_code == 200 and len(quiz.json()["payload"]["questions"]) == 1
-    for _ in range(2):
-        api.post("/mastery/update", headers=ana["headers"], json={"concept_id": first["id"], "source": "quiz_pass"})
+    api.post("/mastery/update", headers=ana["headers"], json={"concept_id": first["id"], "source": "quiz_pass"})
+    assert [c["state"] for c in concepts(api, ana)] == ["active", "active"]  # a pass unlocks the next
+    api.post("/mastery/update", headers=ana["headers"], json={"concept_id": first["id"], "source": "flashcard"})
     assert [c["state"] for c in concepts(api, ana)] == ["done", "active"]
+
+
+def test_repeating_practice_does_not_farm_mastery(api) -> None:
+    ana, ben = sign_in(api, "ana"), sign_in(api, "ben")
+    upload(api, ana)
+    first = concepts(api, ana)[0]
+    gains = [
+        api.post("/mastery/update", headers=ana["headers"],
+                 json={"concept_id": first["id"], "source": source}).json()["delta"]
+        for source in ("quiz_pass", "quiz_pass", "quiz_fail", "view", "view")
+    ]
+    assert gains == [50, 0, 0, 8, 0]
+    assert concepts(api, ana)[0]["mastery_score"] == 58
+    taken = api.post("/mastery/update", headers=ben["headers"], json={"concept_id": first["id"], "source": "view"})
+    assert taken.status_code == 404
 
 
 def test_users_only_see_their_own_documents(api) -> None:

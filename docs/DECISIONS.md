@@ -74,3 +74,24 @@ Use the `record-decision` skill to add one. Div: rewrite each "Why" in your own 
 - **Cost:** connection count grows with instances. With many instances we'd run out of connections.
 - **Revisit if:** we allow many more Cloud Run instances. Then switch to the pooled endpoint and
   turn off asyncpg's statement cache.
+
+## 9. Mastery is decided by the server, once per kind of practice per day
+
+**Problem.** Points came from the browser: each correct answer sent +35, retries sent more, and
+nothing capped the total. Answering the same quiz twice made you "master" a concept.
+
+**Decision.** The quiz reports once, at the end (pass mark 70%). The server checks the concept
+is yours, gives each kind of practice (view, flashcards, quiz) credit once per concept per UTC
+day, and caps mastery at 100. A passed quiz (50) unlocks the next concept; "done" (70) also
+needs another kind of practice. The once-a-day record reuses the `daily_usage` table, whose
+single upsert means two requests sent together can't both earn points.
+
+**Tradeoff.** The browser still knows the answer key and says whether you passed, so someone
+calling the API directly could still claim one pass a day per concept. The real fix is grading
+on the server from a saved quiz session (in PLAN.md). Once a day also slows down a keen student
+who wants to master a concept in one sitting.
+
+**Interview version.** "Mastery was being farmed because the client decided the points. I moved
+the rules to the server: one credit per kind of practice per concept per day, capped at 100,
+and only for your own concepts. The next step is server-side grading, so the answer key never
+reaches the browser."
