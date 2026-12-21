@@ -103,6 +103,20 @@ Today each mode is generated fresh and forgotten when you leave it.
       name after lowercasing and trimming). Decide what happens to progress already made on
       both copies: keep the higher score.
 
+## Later: More to practice with (after study sessions)
+
+- [ ] **Levels.** Easy, medium, hard for each mode. Hard asks you to apply an idea, not recall
+      it (e.g. "which structure fits this problem?"). Start at the level that matches mastery.
+- [ ] **"Give me new ones."** Generate a fresh set for a concept, avoiding questions already
+      asked (needs the saved sessions above).
+- [ ] **Wildcard.** One question that mixes the current concept with one you've finished,
+      chosen from the graph (e.g. heaps + arrays). Mixing topics is how real interviews work.
+- [ ] **Beyond your notes (opt in).** Questions from the web on the same concept, clearly
+      labelled "not from your notes". Tradeoff: everything else is checked against your own
+      documents, and web content can't be. Needs a source link on each question, an LLM judge
+      check that the answer is right, and the injection test from the evals, since web pages
+      can carry hidden instructions. The agent decides when to search; code decides what's shown.
+
 ## Phase 2: Know when it breaks (1 to 2 days)
 
 - [ ] **Error page:** add `app/error.tsx`. **Div writes.**
